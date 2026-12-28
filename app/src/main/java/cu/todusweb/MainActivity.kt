@@ -1,10 +1,13 @@
 package cu.todusweb
 
+import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Bundle
+import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -13,10 +16,14 @@ import androidx.appcompat.app.AppCompatActivity
 class MainActivity : AppCompatActivity() {
     private lateinit var prefs: SharedPreferences
     private lateinit var logView: TextView
+    private lateinit var logPanel: LinearLayout
     private lateinit var urlInput: EditText
-    private var webView: WebView? = null
-    private var signaling: Signaling? = null
-    private var mux: TcpMux? = null
+    private lateinit var webView: WebView
+    private var logVisible = false
+
+    private val logListener: (String) -> Unit = { msg ->
+        runOnUiThread { logView.append("$msg\n") }
+    }
 
     companion object {
         const val PREFS = "todus_web"
@@ -29,63 +36,77 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
 
-        // Pantalla 1: configuración inicial
-        val root = LinearLayout(this).apply {
+        // ===== PANTALLA 1: configuración =====
+        val setupRoot = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(24, 24, 24, 24)
         }
 
-        val title = TextView(this).apply {
+        setupRoot.addView(TextView(this).apply {
             text = "ToDus Web"
             textSize = 22f
             setPadding(0, 0, 0, 16)
-        }
-        root.addView(title)
+        })
 
-        root.addView(TextView(this).apply { text = "Tu número ToDus:" })
+        setupRoot.addView(TextView(this).apply { text = "Tu número ToDus:" })
         val phoneInput = EditText(this).apply {
             hint = "ej: 5353014198"
             setText(prefs.getString(KEY_PHONE, ""))
         }
-        root.addView(phoneInput)
+        setupRoot.addView(phoneInput)
 
-        root.addView(TextView(this).apply { text = "Servidor ToDus:" })
+        setupRoot.addView(TextView(this).apply { text = "Servidor ToDus:" })
         val serverInput = EditText(this).apply {
             setText(prefs.getString(KEY_SERVER, DEFAULT_SERVER))
         }
-        root.addView(serverInput)
+        setupRoot.addView(serverInput)
 
         val connectBtn = Button(this).apply {
             text = "Conectar y navegar"
             setOnClickListener {
                 val phone = phoneInput.text.toString().trim()
                 val server = serverInput.text.toString().trim()
-                if (phone.isEmpty() || server.isEmpty()) {
-                    appendLog("⚠️ Escribe tu número y servidor")
-                    return@setOnClickListener
-                }
+                if (phone.isEmpty() || server.isEmpty()) return@setOnClickListener
                 prefs.edit().putString(KEY_PHONE, phone).putString(KEY_SERVER, server).apply()
-                openBrowser(phone, server)
+                startTodusService(phone, server)
+                openBrowser()
             }
         }
-        root.addView(connectBtn)
+        setupRoot.addView(connectBtn)
 
-        logView = TextView(this).apply {
-            text = "=== LOG ===\n"
-            textSize = 11f
+        val disconnectBtn = Button(this).apply {
+            text = "Desconectar"
+            setOnClickListener {
+                val i = Intent(this@MainActivity, TodusService::class.java).apply {
+                    action = TodusService.ACTION_STOP
+                }
+                startService(i)
+            }
         }
-        root.addView(logView)
+        setupRoot.addView(disconnectBtn)
 
-        setContentView(root)
+        setContentView(setupRoot)
     }
 
-    private fun openBrowser(phone: String, server: String) {
-        // Pantalla 2: navegador
-        val root = LinearLayout(this).apply {
+    private fun startTodusService(phone: String, server: String) {
+        val i = Intent(this, TodusService::class.java).apply {
+            action = TodusService.ACTION_START
+            putExtra(TodusService.KEY_PHONE, phone)
+            putExtra(TodusService.KEY_SERVER, server)
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            startForegroundService(i)
+        } else {
+            startService(i)
+        }
+    }
+
+    private fun openBrowser() {
+        val browserRoot = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, 0, 0, 0)
         }
 
+        // Barra de URL
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(0xFF222222)
@@ -99,32 +120,34 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(0xFFFFFFFF.toInt())
             setTextColor(0xFF000000.toInt())
             setPadding(12, 8, 12, 8)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val lp1 = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        urlInput.layoutParams = lp1
 
         val goBtn = Button(this).apply {
             text = "Ir"
             setOnClickListener {
                 val u = urlInput.text.toString().trim()
                 if (u.isNotEmpty()) {
-                    val fullUrl = if (u.startsWith("http://") || u.startsWith("https://")) u
-                                  else if (u.contains(".") && !u.contains(" ")) "http://$u"
-                                  else "http://www.google.com/search?q=" + android.net.Uri.encode(u)
-                    webView?.loadUrl(fullUrl)
+                    val fullUrl = when {
+                        u.startsWith("http://") || u.startsWith("https://") -> u
+                        u.contains(".") && !u.contains(" ") -> "http://$u"
+                        else -> "http://www.google.com/search?q=" + android.net.Uri.encode(u)
+                    }
+                    webView.loadUrl(fullUrl)
                 }
             }
         }
 
         val logBtn = Button(this).apply {
             text = "Log"
-            setOnClickListener { appendLog("--- log abierto ---") }
+            setOnClickListener { toggleLog() }
         }
 
         topBar.addView(urlInput)
         topBar.addView(goBtn)
         topBar.addView(logBtn)
 
+        // WebView
         webView = WebView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
@@ -140,39 +163,58 @@ class MainActivity : AppCompatActivity() {
                 userAgentString = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
             }
             webViewClient = TodusWebViewClient(
-                muxProvider = { mux },
-                log = { msg -> appendLog(msg) }
+                muxProvider = { TodusService.mux },
+                log = { msg -> TodusService.broadcastLog(msg) }
             )
         }
 
-        root.addView(topBar)
-        root.addView(webView)
-        setContentView(root)
+        // Panel de log
+        logPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xFF1E1E1E)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT)
+            visibility = View.GONE
+        }
 
-        appendLog("🔐 Login como $phone...")
-        signaling = Signaling(
-            context = this,
-            apkPhone = phone,
-            serverPhone = server,
-            log = { msg -> appendLog(msg) },
-            onTunnelReady = { m ->
-                mux = m
-                appendLog("✅ Túnel listo, escribe una URL arriba")
-            },
-            onTunnelClosed = {
-                appendLog("❌ Túnel cerrado")
-                mux = null
-            },
-            onError = { msg ->
-                appendLog("❌ $msg")
-            }
-        )
-        signaling?.start()
+        val logScroll = ScrollView(this)
+        logView = TextView(this).apply {
+            text = "=== LOG ToDus ===\n"
+            textSize = 11f
+            setTextColor(0xFF00FF00.toInt())
+            setPadding(16, 16, 16, 16)
+        }
+        logScroll.addView(logView)
+        logPanel.addView(logScroll)
+
+        browserRoot.addView(topBar)
+        browserRoot.addView(webView)
+        browserRoot.addView(logPanel)
+        setContentView(browserRoot)
+
+        // Listener para recibir logs
+        TodusService.addLogListener(logListener)
+
+        // Escribir logs pendientes
+        if (TodusService.lastLog.isNotEmpty()) {
+            logView.append(TodusService.lastLog + "\n")
+        }
     }
 
-    private fun appendLog(msg: String) {
-        runOnUiThread {
-            logView.append("$msg\n")
+    private fun toggleLog() {
+        logVisible = !logVisible
+        if (logVisible) {
+            webView.visibility = View.GONE
+            logPanel.visibility = View.VISIBLE
+        } else {
+            logPanel.visibility = View.GONE
+            webView.visibility = View.VISIBLE
         }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        TodusService.removeLogListener(logListener)
     }
 }
